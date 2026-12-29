@@ -13,11 +13,13 @@ use libraryd::{
     },
     providers::{
         ReleaseProtocol,
-        release_evidence::{Evidence, parse_release_evidence},
+        release_evidence::{Evidence, MediaFormat, parse_release_evidence},
     },
     search::{
         matching::{Candidate, evaluate},
-        selection::{Assessment, AssessmentInput, ReleaseIdentity, SelectionRepository},
+        selection::{
+            Assessment, AssessmentInput, PolicyDraft, ReleaseIdentity, SelectionRepository,
+        },
     },
     store::sqlite::SqliteStore,
 };
@@ -63,7 +65,7 @@ async fn json(response: Response) -> Value {
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
-async fn assessment(store: &SqliteStore, owner: &str, label: &str) -> Assessment {
+async fn catalog_unit(store: &SqliteStore, label: &str) -> String {
     let catalog = CatalogRepository::new(store.clone());
     let publication = catalog
         .create_publication(NewPublication {
@@ -84,7 +86,7 @@ async fn assessment(store: &SqliteStore, owner: &str, label: &str) -> Assessment
         })
         .await
         .unwrap();
-    let unit = catalog
+    catalog
         .create_unit(NewUnit {
             edition_id: edition.id,
             label: label.into(),
@@ -93,15 +95,20 @@ async fn assessment(store: &SqliteStore, owner: &str, label: &str) -> Assessment
             date: None,
         })
         .await
-        .unwrap();
+        .unwrap()
+        .id
+}
+
+async fn assessment(store: &SqliteStore, owner: &str, label: &str) -> Assessment {
+    let unit_id = catalog_unit(store, label).await;
     let target = WantedRepository::new(store.clone())
-        .unit_context(&unit.id)
+        .unit_context(&unit_id)
         .await
         .unwrap()
         .unwrap();
     let repository = SelectionRepository::new(store.clone());
     let policy = repository
-        .current_or_default_policy(owner, &unit.id)
+        .current_or_default_policy(owner, &unit_id)
         .await
         .unwrap();
     let identity = ReleaseIdentity {
@@ -382,4 +389,97 @@ async fn decision_http_requires_exact_ack_and_hides_foreign_records_without_enqu
         .await
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn unit_deletion_names_and_preserves_selection_blockers() {
+    let (_dir, store, app, cookie, owner) = fixture().await;
+    let expect_conflict = async |unit_id: &str, blockers: &str| {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::delete(format!("/api/v1/units/{unit_id}"))
+                    .header(header::COOKIE, &cookie)
+                    .header(header::ORIGIN, ORIGIN)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let error = json(response).await;
+        assert_eq!(error["error"]["code"], "conflict");
+        assert_eq!(error["error"]["message"], blockers);
+    };
+    let unit_id = catalog_unit(&store, "1").await;
+    let selection = SelectionRepository::new(store.clone());
+    let policy = selection
+        .current_or_default_policy(&owner, &unit_id)
+        .await
+        .unwrap();
+    let edited = selection
+        .append_policy(
+            &owner,
+            &unit_id,
+            policy.revision,
+            PolicyDraft {
+                format_order: vec![MediaFormat::Pdf],
+                source_priority: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    expect_conflict(&unit_id, "release_selection_policies: 1").await;
+    selection
+        .append_policy(&owner, &unit_id, edited.revision, PolicyDraft::default())
+        .await
+        .unwrap();
+    expect_conflict(&unit_id, "release_selection_policies: 2").await;
+
+    for (action, blockers) in [
+        (None, "release_assessments: 1"),
+        (
+            Some("selected"),
+            "release_assessments: 1, release_decisions: 1",
+        ),
+        (
+            Some("rejected"),
+            "release_assessments: 1, release_rejections: 1",
+        ),
+    ] {
+        let item = assessment(&store, &owner, "1").await;
+        if let Some(action) = action {
+            let acknowledgement = (action == "selected").then_some(&item.id);
+            let response = post(
+                &app, DECISIONS, Some(&cookie), Some(ORIGIN), &[action],
+                json!({"assessment_id":item.id,"action":action,"acknowledged_assessment_id":acknowledgement}),
+            ).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            if action == "rejected" {
+                expect_conflict(&item.unit_id, blockers).await;
+                let decision = json(response).await;
+                let rejection_id = decision["id"].as_str().unwrap();
+                selection
+                    .revoke_rejection(&owner, "revoke", rejection_id)
+                    .await
+                    .unwrap();
+            }
+        }
+        expect_conflict(&item.unit_id, blockers).await;
+    }
+
+    for (table, expected) in [
+        ("units", 4),
+        ("release_selection_policies", 6),
+        ("release_assessments", 3),
+        ("release_decisions", 2),
+        ("release_rejection_revocations", 1),
+    ] {
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(store.reader())
+                .await
+                .unwrap();
+        assert_eq!(count, expected, "{table}");
+    }
 }

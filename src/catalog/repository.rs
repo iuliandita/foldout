@@ -443,7 +443,7 @@ impl CatalogRepository {
             id,
             "SELECT COUNT(*) FROM provider_links WHERE id = ?",
             "DELETE FROM provider_links WHERE id = ?",
-            None,
+            &[],
             &[],
         )
         .await
@@ -453,7 +453,7 @@ impl CatalogRepository {
             id,
             "SELECT COUNT(*) FROM editions WHERE id = ?",
             "DELETE FROM editions WHERE id = ?",
-            None,
+            &[],
             &[
                 ("units", "SELECT COUNT(*) FROM units WHERE edition_id = ?"),
                 (
@@ -469,7 +469,10 @@ impl CatalogRepository {
             id,
             "SELECT COUNT(*) FROM units WHERE id = ?",
             "DELETE FROM units WHERE id = ?",
-            Some("DELETE FROM archive_unit_acceptances WHERE unit_id = ?"),
+            &[
+                "DELETE FROM archive_unit_acceptances WHERE unit_id = ?",
+                "DELETE FROM release_selection_policies WHERE unit_id = ? AND revision = 1 AND format_order = '[]' AND source_priority = '[]'",
+            ],
             &[
                 (
                     "provider_links",
@@ -499,13 +502,23 @@ impl CatalogRepository {
                     "direct_acquisitions",
                     "SELECT COUNT(*) FROM direct_acquisitions WHERE unit_id = ?",
                 ),
+                // Only the automatically inserted policy is revision 1 with empty preferences.
+                // Owner edits append revisions even when restoring the default preferences.
                 (
                     "release_selection_policies",
-                    "SELECT COUNT(*) FROM release_selection_policies WHERE unit_id = ?",
+                    "SELECT COUNT(*) FROM release_selection_policies WHERE unit_id = ? AND NOT (revision = 1 AND format_order = '[]' AND source_priority = '[]')",
                 ),
                 (
                     "release_assessments",
                     "SELECT COUNT(*) FROM release_assessments WHERE unit_id = ?",
+                ),
+                (
+                    "release_decisions",
+                    "SELECT COUNT(*) FROM release_decisions WHERE action = 'selected' AND assessment_id IN (SELECT id FROM release_assessments WHERE unit_id = ?)",
+                ),
+                (
+                    "release_rejections",
+                    "SELECT COUNT(*) FROM release_decisions WHERE action = 'rejected' AND assessment_id IN (SELECT id FROM release_assessments WHERE unit_id = ?)",
                 ),
             ],
         )
@@ -516,7 +529,7 @@ impl CatalogRepository {
         id: &str,
         exists_sql: &'static str,
         delete_sql: &'static str,
-        cleanup_sql: Option<&'static str>,
+        cleanup_sql: &[&'static str],
         dependencies: &[(&str, &'static str)],
     ) -> Result<(), CatalogError> {
         let mut tx = self.store.begin_write().await?;
@@ -540,7 +553,7 @@ impl CatalogRepository {
         if !blocking.is_empty() {
             return Err(CatalogError::Dependencies(blocking.join(", ")));
         }
-        if let Some(query) = cleanup_sql {
+        for &query in cleanup_sql {
             sqlx::query(query).bind(id).execute(&mut *tx).await?;
         }
         sqlx::query(delete_sql)

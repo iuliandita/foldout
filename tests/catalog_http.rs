@@ -3,9 +3,15 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
     response::Response,
+    routing::get,
 };
 use http_body_util::BodyExt;
-use libraryd::{app, store::sqlite::SqliteStore};
+use libraryd::{
+    app,
+    search::selection::SelectionRepository,
+    settings::{EncryptionKey, Settings},
+    store::sqlite::SqliteStore,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -656,7 +662,14 @@ async fn catalog_deletes_enforce_scope_and_preserve_dependencies() {
         .as_str()
         .unwrap()
         .to_owned();
+    let original = directory.path().join("original.cbz");
+    std::fs::write(&original, b"library original").unwrap();
     let mut tx = store.begin_write().await.unwrap();
+    sqlx::query("INSERT INTO library_files(id,path,format,signature,size_bytes) VALUES ('f',?,'cbz','x',16)")
+        .bind(original.to_str().unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     for sql in [
         "INSERT INTO publications(id,content_type,title,sort_title,created_at) VALUES ('p','comic','p','p',0)",
         "INSERT INTO editions(id,publication_id,language) VALUES ('e','p','en')",
@@ -664,7 +677,6 @@ async fn catalog_deletes_enforce_scope_and_preserve_dependencies() {
         "INSERT INTO editions(id,publication_id,language) VALUES ('empty-e','p','en')",
         "INSERT INTO units(id,edition_id,label,kind) VALUES ('empty-u','empty-e','2','issue')",
         "INSERT INTO provider_links(id,provider,external_id,edition_id) VALUES ('l','x','x','e')",
-        "INSERT INTO library_files(id,path,format,signature,size_bytes) VALUES ('f','original.cbz','cbz','x',1)",
         "INSERT INTO file_coverage(library_file_id,unit_id,evidence) VALUES ('f','u','user_confirmed')",
         "INSERT INTO integrations(id,kind,label,base_url,enabled,options,secret_version,secret_nonce,secret_ciphertext) VALUES ('i','prowlarr','i','http://localhost',0,'{}',1,zeroblob(24),zeroblob(28))",
         "INSERT INTO monitors(id,owner,unit_id,integration_id,content_type,query,interval_seconds,selection_policy,enabled,next_run,last_state) VALUES ('m','owner','u','i','comic','q',900,'review_only',0,0,'disabled')",
@@ -760,18 +772,24 @@ async fn catalog_deletes_enforce_scope_and_preserve_dependencies() {
         "import_previews: 1",
         "import_operations: 1",
         "direct_acquisitions: 1",
-        "release_selection_policies: 1",
         "release_assessments: 1",
     ] {
         assert!(message.contains(kind), "{message}");
     }
+    assert!(!message.contains("release_selection_policies"), "{message}");
     for table in [
         "units",
         "editions",
         "file_coverage",
         "library_files",
         "monitors",
+        "import_previews",
+        "import_operations",
         "acquisition_intents",
+        "acquisition_runs",
+        "direct_acquisitions",
+        "release_selection_policies",
+        "release_assessments",
     ] {
         let count: i64 =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
@@ -807,5 +825,105 @@ async fn catalog_deletes_enforce_scope_and_preserve_dependencies() {
         .await
         .status(),
         StatusCode::NO_CONTENT
+    );
+    assert_eq!(std::fs::read(original).unwrap(), b"library original");
+}
+
+#[tokio::test]
+async fn unit_can_be_deleted_after_a_search_with_no_results() {
+    let directory = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let store = SqliteStore::open(directory.path()).await.unwrap();
+    let unit_id = uuid::Uuid::new_v4().to_string();
+    let other_unit_id = uuid::Uuid::new_v4().to_string();
+    let mut tx = store.begin_write().await.unwrap();
+    sqlx::raw_sql("INSERT INTO publications(id,content_type,title,sort_title,created_at) VALUES ('p','comic','Comic','Comic',0); INSERT INTO editions(id,publication_id,language) VALUES ('e','p','en')")
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO units(id,edition_id,label,kind) VALUES (?,'e','1','issue'), (?,'e','2','issue')")
+        .bind(&unit_id)
+        .bind(&other_unit_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    SelectionRepository::new(store.clone())
+        .current_or_default_policy("other-owner", &other_unit_id)
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/", listener.local_addr().unwrap());
+    let fixture = Router::new().route(
+        "/7/api",
+        get(|axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+            match params["t"].as_str() {
+                "caps" => r#"<caps><limits max="100"/><searching><search available="yes" supportedParams="q"/></searching><categories><category id="7030"/></categories></caps>"#,
+                "search" => r#"<rss xmlns:newznab="http://www.newzbin.com/DTD/2010/feeds/attributes/"><channel><newznab:response offset="0" total="0"/></channel></rss>"#,
+                _ => panic!("unexpected fixture request"),
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let settings = Settings::new(
+        store.clone(),
+        EncryptionKey::load_or_create(directory.path())
+            .await
+            .unwrap(),
+    );
+    let integration = settings.create(serde_json::from_value(json!({
+        "kind":"prowlarr","label":"fixture","base_url":base_url,"enabled":true,
+        "api_key":"fixture-key","options":{"indexer_id":7,"protocol":"usenet","categories":{"comics":[7030]}}
+    })).unwrap()).await.unwrap();
+    let app = app::router_with_settings(store.clone(), "http://127.0.0.1:8787", settings);
+    let setup = request(
+        &app,
+        "POST",
+        "/api/v1/auth/setup",
+        None,
+        json!({"username":"owner","password":"correct horse battery staple"}),
+    )
+    .await;
+    assert_eq!(setup.status(), StatusCode::CREATED);
+    let session = setup.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let search = request(
+        &app, "POST", "/api/v1/search/releases", Some(session),
+        json!({"integration_id":integration.id,"content_type":"comic","query":"Comic #1","unit_id":unit_id}),
+    ).await;
+    server.abort();
+    let status = search.status();
+    let body = json(search).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["releases"], json!([]));
+    let policies = async |unit_id: &str| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM release_selection_policies WHERE unit_id = ?",
+        )
+        .bind(unit_id)
+        .fetch_one(store.reader())
+        .await
+        .unwrap()
+    };
+    assert_eq!(policies(&unit_id).await, 1);
+
+    let path = format!("/api/v1/units/{unit_id}");
+    let response = request(&app, "DELETE", &path, Some(session), json!(null)).await;
+    if response.status() != StatusCode::NO_CONTENT {
+        let status = response.status();
+        panic!("delete returned {status}: {}", json(response).await);
+    }
+    assert_eq!(policies(&unit_id).await, 0);
+    assert_eq!(policies(&other_unit_id).await, 1);
+    assert_eq!(
+        request(&app, "DELETE", &path, Some(session), json!(null))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
     );
 }
