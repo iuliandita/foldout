@@ -187,7 +187,7 @@ fn strong_modified(headers: &reqwest::header::HeaderMap) -> bool {
         header(headers, name)
             .filter(|s| valid_http_date(s))
             .and_then(|s| jiff::civil::DateTime::strptime("%a, %d %b %Y %H:%M:%S GMT", s).ok())
-            .and_then(|date| date.to_zoned(jiff::tz::TimeZone::UTC).ok())
+            .and_then(|date| date.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok())
             .map(|date| date.timestamp().as_second())
     };
     match (parse("date"), parse("last-modified")) {
