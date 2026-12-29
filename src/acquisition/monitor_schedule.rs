@@ -93,7 +93,7 @@ impl MonitorSchedule {
         let zone = TimeZone::get(timezone).map_err(|_| MonitorError::Invalid)?;
         let mut date = Timestamp::from_second(after)
             .map_err(|_| MonitorError::Invalid)?
-            .to_zoned(zone.clone())
+            .to_zoned_datetime(zone.clone())
             .date();
         for _ in 0..15 {
             if weekday.is_none_or(|day| date.weekday().to_monday_one_offset() == day) {
@@ -110,7 +110,7 @@ impl MonitorSchedule {
                 };
                 if let Some(timestamp) = timestamp
                     && timestamp.as_second() > after
-                    && timestamp.to_zoned(zone.clone()).date() == date
+                    && timestamp.to_zoned_datetime(zone.clone()).date() == date
                 {
                     return Ok(timestamp.as_second());
                 }
