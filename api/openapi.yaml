@@ -1178,7 +1178,7 @@
       },
       "delete": {
         "operationId": "deleteUnit",
-        "description": "Requires Manage scope. Cookie-authenticated requests require a matching Origin. Referenced records are retained; library files and history are never deleted.",
+        "description": "Requires Manage scope. Cookie-authenticated requests require a matching Origin. Untouched default selection policies are removed with the unit when there are no blocking records. Library files and selection history are retained.",
         "parameters": [
           {
             "name": "id",
@@ -1225,7 +1225,7 @@
             }
           },
           "409": {
-            "description": "Referenced record; message contains blocking record kinds and counts",
+            "description": "The message lists blocking record kinds and counts, including changed selection policies, assessments, selections and rejections when present.",
             "content": {
               "application/json": {
                 "schema": {

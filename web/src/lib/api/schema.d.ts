@@ -244,7 +244,7 @@ export interface paths {
         get: operations["getUnitContext"];
         put?: never;
         post?: never;
-        /** @description Requires Manage scope. Cookie-authenticated requests require a matching Origin. Referenced records are retained; library files and history are never deleted. */
+        /** @description Requires Manage scope. Cookie-authenticated requests require a matching Origin. Untouched default selection policies are removed with the unit when there are no blocking records. Library files and selection history are retained. */
         delete: operations["deleteUnit"];
         options?: never;
         head?: never;
@@ -3409,7 +3409,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Referenced record; message contains blocking record kinds and counts */
+            /** @description The message lists blocking record kinds and counts, including changed selection policies, assessments, selections and rejections when present. */
             409: {
                 headers: {
                     [name: string]: unknown;
