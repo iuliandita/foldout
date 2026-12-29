@@ -19,8 +19,8 @@ automatically repaired. Keep SQLite on local storage, not NFS or SMB. Mount medi
 roots separately, read-only for scans; explicitly grant write access only to roots
 intended for imports. Preserve the same media paths when recovering a catalog.
 
-The local toolchain pins Rust 1.99.1. The default container builder pins Rust
-1.99.1 on Alpine 3.23; the runtime pins Alpine 3.24.3, and the frontend builder
+The local toolchain pins Rust 1.101.0. The default container builder pins Rust
+1.101.0 on Alpine 3.23; the runtime pins Alpine 3.25.1, and the frontend builder
 pins Bun 1.5.0. Container base images use registry manifest digests. Build tools install separately under `tools/`, including TypeScript 5 for
 the API generator. Frontend TypeScript 7 stays under `web/`. The build checks the
 generated API types, type-checks and compiles the frontend, and embeds its assets
@@ -29,8 +29,8 @@ Rust and frontend dependency versions are resolved by `Cargo.lock` and
 `web/bun.lock`; keep both lockfiles in sync with their manifests when updating.
 
 Alpine packages supply
-[poppler-utils](https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/poppler-utils)
-and [util-linux-misc](https://pkgs.alpinelinux.org/package/v3.24/main/x86/util-linux-misc)
+[poppler-utils](https://pkgs.alpinelinux.org/package/v3.25/main/x86_64/poppler-utils)
+and [util-linux-misc](https://pkgs.alpinelinux.org/package/v3.25/main/x86/util-linux-misc)
 for `pdfinfo`, `pdftoppm`, and `prlimit`. Alpine's `7zip` package omits RAR decoding,
 so the image uses the static `7zzs` executable from
 [upstream 7-Zip 26.03](https://github.com/ip7z/7zip/releases/tag/26.03), installed
@@ -47,7 +47,7 @@ problems, build the glibc-based Debian variant locally with a distinct tag:
 docker build --target debian -t libraryd:0.1.0-debian .
 ```
 
-The `debian` target pins the Rust 1.99.1 trixie builder and Debian trixie-slim
+The `debian` target pins the Rust 1.101.0 trixie builder and Debian trixie-slim
 runtime by registry manifest digest. It shares the frontend assets and static
 7-Zip executable with Alpine. Debian packages supply `poppler-utils` and
 `util-linux` for the PDF tools and `prlimit`, plus `wget` for the health check.
