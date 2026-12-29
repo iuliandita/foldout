@@ -25,6 +25,8 @@ pins Bun 1.5.0. Container base images use registry manifest digests. Build tools
 the API generator. Frontend TypeScript 7 stays under `web/`. The build checks the
 generated API types, type-checks and compiles the frontend, and embeds its assets
 in the release executable. The runtime contains neither Bun nor Rust.
+Rust and frontend dependency versions are resolved by `Cargo.lock` and
+`web/bun.lock`; keep both lockfiles in sync with their manifests when updating.
 
 Alpine packages supply
 [poppler-utils](https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/poppler-utils)
