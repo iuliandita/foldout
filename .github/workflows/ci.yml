@@ -78,3 +78,13 @@ jobs:
           push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Build Debian image without publishing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: debian
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=debian
+          cache-to: type=gha,scope=debian,mode=max
